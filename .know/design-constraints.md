@@ -1,10 +1,10 @@
 ---
 domain: design-constraints
-generated_at: "2026-12-26T12:10:46Z"
-source_commit: "6f6f3f1328cb18d205bbca4009798ada2ec75b65"
-evidence_hash: "gitidx-v1:0fbcf86c4b4801fcfbd20aec7408f6df82cd1f266f69ed10efed04b5376bddcc"
+generated_at: "2026-12-26T12:32:24Z"
+source_commit: "702fc61759b47cf1cb9aca779f06cbf489c477af"
+evidence_hash: "gitidx-v1:5117275b3d0b122408428ab530c5ff525490b8af6b06c25f483d88793f3346e0"
 anchor_source: "stamp-pin"
-stamp: {pin_id: "c7dc56bbe3952185", pin_commit: "6f6f3f1328cb18d205bbca4009798ada2ec75b65", body_sha256: "f34469cddc666c383d8793b374d2f75e8a8ecccc107a7d4f3438851d43897a7d"}
+stamp: {pin_id: "4696bf2886348565", pin_commit: "702fc61759b47cf1cb9aca779f06cbf489c477af", body_sha256: "f536f8d26e4b25f9114fcd935cd55d0f18930d9e2506c7f94716948e54551bc1"}
 expires_after: "7d"
 source_scope:
   - "./**/*.go"
@@ -12,8 +12,8 @@ source_scope:
 generator: theoros
 confidence: 0.5
 format_version: "1.0"
-update_mode: "full"
-incremental_cycle: 0
+update_mode: "incremental"
+incremental_cycle: 1
 max_incremental_cycles: 3
 source_hash: "gitidx-v1:0de6867d0ee8200ee6783dffa9bd5a994913096b9d2ddfc9dc591116e9b63537"
 ---
@@ -69,6 +69,18 @@ Evidence: `middleware/chi.go:4-9` (imports) and `middleware/chi.go:40` (signatur
 Type: naming mismatch. The module path is `auth-client-go`, the Go package is `autom8yauth`, and the README title is `autom8y-auth-go`. The last path element does not match the package name, so examples and the middleware import it with an explicit alias. The reason is not recorded. Ideal: one name. Cost: the README title is free to change; the module path and package name are breaking changes for importers. Keep the explicit alias in new code.
 
 Evidence: `go.mod:1`; `auth.go:1`; `README.md:1` and `README.md:21`; `middleware/chi.go:8`; `middleware/gin.go:6`.
+
+## TENSION-009: The middleware tests import a module path that this module does not provide
+
+Type: naming mismatch that breaks a build. Both middleware test files import the library as `github.com/autom8y/autom8y-auth-go`, while the module is `github.com/autom8y/auth-client-go`. `go.mod` has no requirement or replacement for the other path, so the test build of package `middleware` cannot resolve its imports, and none of the getter, guard or error-handler tests in those files run. The non-test packages resolve normally, so a plain build does not show the fault. The reason is not recorded; the README title carries the same name (TENSION-008). Ideal: change the import in both test files to the module path. Cost: trivial, with no public API effect. Until then, do not count the middleware tests as protection for a change in `middleware/`; fix the import first, then make the change. Do not add a requirement on the other path to silence the error: the tests would then use claim types from a different module than the code under test. Related: TENSION-006, TENSION-008, RISK-002, RISK-006.
+
+Evidence: `middleware/chi_test.go:9`; `middleware/gin_test.go:8`; `go.mod:1`; `go.mod:5-40` (no such requirement, no replace); `middleware/chi.go:8` and `middleware/gin.go:6` (correct path); `README.md:1`. An offline `go list -e -test ./...` with `-mod=readonly` reported for the middleware test package: `middleware/chi_test.go:9:2: cannot find module providing package github.com/autom8y/autom8y-auth-go`. The tests themselves were not run.
+
+## TENSION-010: The exported JWKSClient cannot be reached from, or supplied to, a Client
+
+Type: disconnected public surface. `JWKSClient`, `NewJWKSClient` and `Refresh` are exported, but `Client` keeps its `JWKSClient` in a private field, always builds its own, and has no accessor, no refresh method and no way to accept one. A consumer that uses `NewClient` therefore cannot call `Refresh` on the key set that validates its tokens. Calling `Refresh` on a separately built `JWKSClient` changes nothing for the `Client`. The `Refresh` comment recommends it for unknown key IDs, but a `Client` consumer has only the library's own rate-limited refresh for that. The reason is not recorded. Ideal: a context-taking refresh method on `Client`, added only after TENSION-002, TENSION-003 and the `Refresh` part of RISK-001 are fixed, because exposing it now would make those faults reachable for every consumer. Cost: low, and additive to the public API. Removing the exported type instead would be a breaking change.
+
+Evidence: `auth.go:32-35` (private field); `auth.go:45-59` (always constructs its own); `auth.go:121-126` (`Close` is the only lifecycle method on `Client`); `jwks.go:20`, `jwks.go:45`, `jwks.go:93-107`; a search of Go files for `.Refresh(` returned no caller.
 
 ## Load-bearing: signature, issuer, expiry and token-type checks in ValidateToken
 
@@ -134,3 +146,15 @@ Evidence: `middleware/chi.go:26-28`, `middleware/chi.go:62`, `middleware/chi.go:
 Missing guard: regression coverage on the security boundary. No test calls `NewClient`, `NewJWKSClient`, `Refresh`, `Chi` or `Gin`, and none validates a signed token. Several tests recompute the production logic inline (config defaults, the token-type rule), so they stay green if the real code changes. The error-mapping tests use invented strings, which is why TENSION-004 is not caught. Recommended guard: an `httptest` JWKS server with a generated RSA key, covering valid, expired, wrong-issuer, HS256, unknown-kid, refresh-token and JWKS-down cases through both middleware flows. Add this before changing `auth.go` or `jwks.go`.
 
 Evidence: `NewClient(` and `NewJWKSClient` appear in Go files only at `auth.go:38`, `auth.go:51` and `jwks.go:43-45`; `.Refresh(` has no caller; `Chi(` appears only at `middleware/chi.go:40`; the test functions in `middleware/chi_test.go` and `middleware/gin_test.go` cover only getters, guards, default handlers and key checks; `auth_test.go:141-174`, `auth_test.go:192-220`, `auth_test.go:256-267`, `auth_test.go:271-294`.
+
+## RISK-007: The caller's key ID can steer which sentinel error is returned
+
+Missing guard: classification independent of untrusted text. For a key lookup failure, the library error includes the token header's `kid`, and `mapJWTError` searches that whole message for substrings. The "signing method" and "issuer" searches run before the key search. An unauthenticated caller who sends an RS256 token with an unknown `kid` containing one of those words therefore gets `ErrInvalidAlgorithm` or `ErrInvalidIssuer` instead of `ErrUnknownKeyID`. The token is still rejected, so this is not a bypass; the harm is to consumers that alert, count or branch on the sentinel. Recommended guard: classify with `errors.Is` on the library sentinels, handle the key lookup failure before any text search, and never match on text that contains header values. This was read from source and not executed. Related: TENSION-004, RISK-002.
+
+Evidence: `auth.go:152-164` (search order); `github.com/MicahParks/jwkset@v0.11.0/http.go:200` (`%w %q` with keyID); `github.com/MicahParks/keyfunc/v3@v3.7.0/keyfunc.go:230-233`; `github.com/golang-jwt/jwt/v5@v5.2.2/parser.go:92-95` (wraps the key function error as unverifiable, which no earlier `errors.Is` branch matches); `github.com/golang-jwt/jwt/v5@v5.2.2/errors_go1_20.go:29-47` (inner text is kept in the message).
+
+## RISK-008: Nothing in the repo flags outdated dependencies, and the CI Go range disagrees with go.mod
+
+Missing guard: dependency upkeep on a security library. The only tracked automation is the test workflow. It has no vulnerability or dependency-update step, and no update-bot configuration is tracked. The code and its pins date from the v1.0.0 release in December 2025, so an upgrade happens only if someone remembers it. The repo is public under the MIT licence, so importers may exist that the maintainers cannot list; treat the "migration" rating on exported names accordingly. The workflow also tests Go 1.21 while `go.mod` declares Go 1.22, so the 1.21 leg does not show support for 1.21. As of 2026-12-26 the forge listed no run of the test workflow, so the repo's CI has no visible passing result to rely on. Recommended guard: a scheduled vulnerability check and dependency-update configuration, a Go matrix that starts at the declared version, and one confirmed green run after TENSION-009 is fixed. Whether any pinned version has a published advisory was not checked. Related: TENSION-009, RISK-006.
+
+Evidence: `.github/workflows/test.yml` is the only tracked path under `.github/`; `.github/workflows/test.yml:3-7`, `:17`, `:30-31`, `:65-66`; `go.mod:3`, `go.mod:5-9`; `LICENSE:1`; tag v1.0.0; `git log` shows no code commit after 2025-12-14 (`6f6f3f1`); forge listing on 2026-12-26: visibility PUBLIC, last push 2025-12-15, no runs returned for the test workflow.
