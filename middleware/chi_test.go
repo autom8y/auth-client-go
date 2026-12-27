@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	autom8yauth "github.com/autom8y/autom8y-auth-go"
+	autom8yauth "github.com/autom8y/auth-client-go"
 )
 
 func TestGetUserClaims(t *testing.T) {
